@@ -1,0 +1,88 @@
+name: Build LoomTrack (Windows)
+
+# One-click: open the Actions tab, pick "Build LoomTrack (Windows)", click
+# "Run workflow". It also runs automatically on every push and tag.
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      # windows-latest already ships MSVC + Python, which better-sqlite3 needs
+      # if a prebuilt binary isn't available. Make Python explicit for node-gyp.
+      - name: Set up Python (for node-gyp)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Rebuild native modules for Electron
+        run: npx electron-builder install-app-deps
+
+      - name: Run tests (DB layer + calc reconciliation)
+        run: npm test
+
+      - name: Build Windows installer + portable
+        env:
+          # avoid electron-builder trying to code-sign without a certificate
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run dist
+
+      - name: List build output
+        shell: pwsh
+        run: Get-ChildItem dist -Recurse | Select-Object Name,Length
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoomTrack-Setup
+          path: dist/LoomTrack-Setup.exe
+          if-no-files-found: warn
+
+      - name: Upload portable
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoomTrack-Portable
+          path: dist/LoomTrack-Portable.exe
+          if-no-files-found: warn
+
+      - name: Upload all build artifacts (fallback)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LoomTrack-dist
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest.yml
+          if-no-files-found: warn
+
+      # If this run was triggered by a version tag (e.g. v1.0.0), also publish a Release.
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/LoomTrack-Setup.exe
+            dist/LoomTrack-Portable.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
